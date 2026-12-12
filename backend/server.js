@@ -14,9 +14,22 @@ const rootDir = path.resolve(__dirname, '..');
 const port = Number(process.env.PORT || 10000);
 const hostToken = process.env.HOST_TOKEN || crypto.randomBytes(18).toString('hex');
 const allowedOrigin = process.env.FRONTEND_URL || '*';
-const pool = process.env.DATABASE_URL
-    ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } })
+let pool = process.env.DATABASE_URL
+    ? new Pool({
+        connectionString: process.env.DATABASE_URL,
+        ssl: { rejectUnauthorized: false },
+        connectionTimeoutMillis: 5000,
+        query_timeout: 5000,
+        idleTimeoutMillis: 10000,
+        max: 5
+    })
     : null;
+if (pool) {
+    pool.on('error', (error) => {
+        console.error('Error en la base de datos, sigo sin ella:', error.message);
+        pool = null;
+    });
+}
 
 const initialState = () => ({
     version: 1,
@@ -85,16 +98,25 @@ async function loadCards() {
 
 async function ensureDatabase() {
     if (!pool) return;
-    await pool.query(`
+    try {
+        await pool.query(`
     CREATE TABLE IF NOT EXISTS game_state (
       id integer PRIMARY KEY,
       state jsonb NOT NULL,
       updated_at timestamptz NOT NULL DEFAULT now()
     )
   `);
-    const result = await pool.query('SELECT state FROM game_state WHERE id = 1');
-    if (result.rows[0]?.state) state = result.rows[0].state;
-    else await saveState();
+        const result = await pool.query('SELECT state FROM game_state WHERE id = 1');
+        if (result.rows[0]?.state) state = result.rows[0].state;
+        else await saveState();
+    } catch (error) {
+        // La base puede caducar o caerse (en Render gratis caduca a los 30 dias):
+        // el juego sigue con el estado en memoria, nunca debe tumbar el servidor.
+        console.error('Base de datos no disponible, sigo sin ella:', error.message);
+        const brokenPool = pool;
+        pool = null;
+        brokenPool.end().catch(() => {});
+    }
 }
 
 async function loadLocalBackup() {
@@ -107,22 +129,39 @@ async function loadLocalBackup() {
     }
 }
 
-async function saveState() {
-    state.updatedAt = new Date().toISOString();
-    if (pool) {
-        await pool.query(
-            `INSERT INTO game_state (id, state, updated_at) VALUES (1, $1::jsonb, now())
-       ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state, updated_at = now()`,
-            [JSON.stringify(state)]
-        );
-        return;
-    }
+async function saveStateToFile() {
     const backupDir = path.join(__dirname, 'data');
     const backupPath = path.join(backupDir, 'game-state.json');
     const temporaryPath = `${backupPath}.tmp`;
     await fs.mkdir(backupDir, { recursive: true });
     await fs.writeFile(temporaryPath, JSON.stringify(state, null, 2));
     await fs.rename(temporaryPath, backupPath);
+}
+
+async function saveState() {
+    state.updatedAt = new Date().toISOString();
+    if (pool) {
+        try {
+            await pool.query(
+                `INSERT INTO game_state (id, state, updated_at) VALUES (1, $1::jsonb, now())
+       ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state, updated_at = now()`,
+                [JSON.stringify(state)]
+            );
+            return;
+        } catch (error) {
+            // Guardar nunca debe colgar ni tumbar una jugada: se desactiva la
+            // base y se cae al respaldo local en el mismo intento.
+            console.error('No se pudo guardar en la base, sigo sin ella:', error.message);
+            const brokenPool = pool;
+            pool = null;
+            brokenPool.end().catch(() => {});
+        }
+    }
+    try {
+        await saveStateToFile();
+    } catch (error) {
+        console.error('No se pudo guardar el respaldo local:', error.message);
+    }
 }
 
 function normalizeState() {
@@ -374,6 +413,11 @@ hostNamespace.on('connection', (socket) => {
 });
 
 cards = await loadCards();
-await ensureDatabase();
-await loadLocalBackup();
+// El puerto abre DE INMEDIATO: la base de datos ya no puede bloquear el
+// arranque (antes, con la base caida/caducada, el servidor nunca escuchaba
+// y todo daba timeout, incluido /api/health).
 httpServer.listen(port, '0.0.0.0', () => console.log(`Backend listo en el puerto ${port}`));
+(async () => {
+    await ensureDatabase();
+    await loadLocalBackup();
+})().catch((error) => console.error('Error en la persistencia inicial:', error.message));

@@ -516,7 +516,7 @@ function Host() {
       <ConnectionBanner connected={connected} error={error} />
       {error && (
         <div className="alert">
-          {error}. Revisa VITE_HOST_TOKEN y la URL del backend.
+          {error}. Revisa tu conexión, el backend puede estar despertando.
         </div>
       )}
       <section className="host-grid">
@@ -797,7 +797,7 @@ function Host() {
         </div>
       </section>
       <footer className="host-footer">
-        <span>Tablero público: {apiUrl}</span>
+        <span>Tablero público: {location.origin}/</span>
         {message && <strong>{message}</strong>}
         <span className="connection">
           {connected ? "Socket activo" : "Esperando backend"}
