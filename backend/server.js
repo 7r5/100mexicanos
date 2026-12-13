@@ -416,7 +416,7 @@ cards = await loadCards();
 // El puerto abre DE INMEDIATO: la base de datos ya no puede bloquear el
 // arranque (antes, con la base caida/caducada, el servidor nunca escuchaba
 // y todo daba timeout, incluido /api/health).
-httpServer.listen(port, '0.0.0.0', () => console.log(`Backend listo en el puerto ${port}`));
+httpServer.listen(port, '0.0.0.0', () => console.log(`Backend listo en el puerto ${port} — ${cards.length} tarjetas cargadas (edición puerca 2026-12-12)`));
 (async () => {
     await ensureDatabase();
     await loadLocalBackup();
